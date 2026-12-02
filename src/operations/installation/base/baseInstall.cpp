@@ -1,4 +1,3 @@
-
 #include "operations/installation/base/baseInstall.hpp"
 
 #include <pwd.h>
@@ -28,7 +27,8 @@ namespace Blatman::Install {
                 prefix / "bin",
                 prefix / "lib",
                 prefix / "include",
-                prefix / "share"
+                prefix / "share",
+                prefix / "manifests"
             };
 
         }();

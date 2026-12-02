@@ -13,6 +13,7 @@ namespace Blatman::Install {
         fs::path LIB;
         fs::path INCLUDE;
         fs::path SHARE;
+        fs::path MANIFESTS;
     };
 
     const InstallPaths& getInstallPaths();
