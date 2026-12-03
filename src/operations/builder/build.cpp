@@ -288,13 +288,7 @@ BuildResult Build::run(const fs::path& projectPath, BuildSystem system,
                 break;
             
                 case BuildSystem::Make: commands = {"make"}; break;
-            
-            case BuildSystem::Meson:
-                commands = {std::string("meson setup ") +
-                    (fs::is_regular_file(source / "build" / "meson-private" / "coredata.dat") ? "--reconfigure " : "") +
-                    "build --prefix=" + installPaths.PREFIX.string() + " --bindir=bin --libdir=lib", "meson compile -C build"};
-                break;
-            
+                     
                 case BuildSystem::Npm:
                 commands = {fs::is_regular_file(source / "package-lock.json") || fs::is_regular_file(source / "npm-shrinkwrap.json")
                     ? "npm ci" : "npm install", "npm run build --if-present"};
@@ -318,7 +312,6 @@ BuildResult Build::run(const fs::path& projectPath, BuildSystem system,
             
             case BuildSystem::MozillaMach:
                 return mozillaBuild(source);
-                break;
 
             default: return fail("Nenhum sistema de build reconhecido.");
         }
