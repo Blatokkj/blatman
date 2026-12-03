@@ -1,4 +1,3 @@
-
 #include "commands.hpp"
 
 #include <unistd.h>
@@ -43,7 +42,14 @@ namespace
         if (argc < 3)
             return {};
 
-        return argv[2];
+        std::string argument = argv[2];
+          if (argc == 4)
+            {
+              argument += ' ';
+              argument += argv[3];
+            }
+
+        return argument;
     }
 
     bool validateArgumentCount(int argc)
