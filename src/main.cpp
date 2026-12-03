@@ -1,34 +1,94 @@
+
 #include "commands.hpp"
+
 #include <unistd.h>
 
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <string>
 
-int main(int argc, char *argv[])
+namespace
 {
-    if (::geteuid() == 0 && argc > 1 &&
-        (parseCommand(argv[1]) == Command::Install || parseCommand(argv[1]) == Command::Build))
+    bool requiresUserPrivileges(Command command) noexcept
     {
-        std::cerr << "Execute sem sudo: a instalação dos pacotes ocorre no diretório do usuario.\n";
-        return EXIT_FAILURE;
-    }
-    if (argc > 3)
-    {
-        std::cerr << "Erro: argumentos em excesso. Consulte blatman help.\n";
-        return EXIT_FAILURE;
+        switch (command)
+        {
+            case Command::Install:
+            case Command::Build:
+            case Command::Remove:
+                return true;
+
+            default:
+                return false;
+        }
     }
 
-    const Command command = argc < 2 ? Command::Help : parseCommand(argv[1]);
-    const std::string argument = argc >= 3 ? argv[2] : "";
+    bool validateExecutionEnvironment(Command command)
+    {
+        if (requiresUserPrivileges(command) && ::geteuid() == 0)
+        {
+            std::cerr
+                << "Erro: execute o Blatman sem sudo.\n"
+                << "As operacoes sao realizadas no contexto do usuario.\n";
+
+            return false;
+        }
+
+        return true;
+    }
+
+    std::string getArgument(int argc, char* argv[])
+    {
+        if (argc < 3)
+            return {};
+
+        return argv[2];
+    }
+
+    bool validateArgumentCount(int argc)
+    {
+        if (argc > 3)
+        {
+            std::cerr
+                << "Erro: quantidade invalida de argumentos.\n"
+                << "Consulte: blatman help\n";
+
+            return false;
+        }
+
+        return true;
+    }
+}
+
+int main(int argc, char* argv[])
+{
+    const Command command =
+        (argc >= 2) ? parseCommand(argv[1]) : Command::Help;
+
+    if (!validateExecutionEnvironment(command))
+        return EXIT_FAILURE;
+
+    if (!validateArgumentCount(argc))
+        return EXIT_FAILURE;
+
+    const std::string argument = getArgument(argc, argv);
 
     try
     {
-        return executeCommand(command, argument) ? EXIT_SUCCESS : EXIT_FAILURE;
+        const bool success = executeCommand(command, argument);
+
+        return success ? EXIT_SUCCESS : EXIT_FAILURE;
     }
-    catch (const std::exception &error)
+    catch (const std::exception& error)
     {
         std::cerr << "Erro: " << error.what() << '\n';
         return EXIT_FAILURE;
     }
+    catch (...)
+    {
+        std::cerr << "Erro: ocorreu uma excecao desconhecida.\n";
+        return EXIT_FAILURE;
+    }
 }
+

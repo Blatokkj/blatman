@@ -4,11 +4,11 @@ bool helpCommand(const std::string &)
 {
     std::cout << R"(Blatman
 Uso: blatman <comando> <argumento>
- install <URL HTTPS>          Compila e instala um repositorio.
- build <diretorio>            Compila um projeto local.
- help                         Mostra esta ajuda.
- remove [--force] <pacote>    Remove os binários e dependências.
- update                       Ainda não implementado.
+install <URL HTTPS>                 Compila e instala um repositorio.
+build <diretorio>                   Compila um projeto local.
+help                                Mostra esta ajuda.
+remove [--force] <pacote>           Remove os binários e dependências.
+update                              Ainda não implementado.
 
 Sistemas: CMake, Make, Meson, Cargo, npm, Maven, Gradle, Autotools, Go e Mozilla Mach.
 
