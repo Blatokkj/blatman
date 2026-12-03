@@ -156,14 +156,14 @@ ParsedRemoveArgs parseRemoveArguments(const std::string& raw) {
     for (const auto& item : tokens) {
         if (item == "--force" || item == "-f") {
             if (parsed.force) {
-                throw std::runtime_error("Opcao --force duplicada.");
+                throw std::runtime_error("Opção --force duplicada.");
             }
             parsed.force = true;
             continue;
         }
 
         if (!item.empty() && item.front() == '-') {
-            throw std::runtime_error("Opcao invalida para remove: " + item);
+            throw std::runtime_error("Opção inválida para remove: " + item);
         }
 
         if (!parsed.packageName.empty()) {
@@ -180,11 +180,11 @@ ParsedRemoveArgs parseRemoveArguments(const std::string& raw) {
     if (parsed.packageName.find('/') != std::string::npos ||
         parsed.packageName.find(':') != std::string::npos) {
         throw std::runtime_error(
-            "Informe o nome do pacote instalado (ex.: repo), nao a URL: " + parsed.packageName);
+            "Informe o nome do pacote instalado (ex.: repo), não a URL: " + parsed.packageName);
     }
 
     if (!isValidPackageName(parsed.packageName)) {
-        throw std::runtime_error("Nome de pacote invalido: " + parsed.packageName);
+        throw std::runtime_error("Nome de pacote inválido: " + parsed.packageName);
     }
 
     return parsed;
@@ -192,18 +192,18 @@ ParsedRemoveArgs parseRemoveArguments(const std::string& raw) {
 
 fs::path resolveTargetRoot(const fs::path& rootPath) {
     if (rootPath.empty() || !rootPath.is_absolute()) {
-        throw std::runtime_error("A raiz de destino precisa ser um caminho absoluto.");
+        throw std::runtime_error("A raíz de destino precisa ser um caminho absoluto.");
     }
 
     std::error_code ec;
     const auto status = fs::symlink_status(rootPath, ec);
     if (ec || status.type() == fs::file_type::not_found) {
-        throw std::runtime_error("Raiz de destino inexistente: " + rootPath.string());
+        throw std::runtime_error("Raíz de destino inexistente: " + rootPath.string());
     }
 
     const fs::path canonicalRoot = fs::canonical(rootPath, ec);
     if (ec || !fs::is_directory(canonicalRoot, ec)) {
-        throw std::runtime_error("Raiz de destino invalida: " + rootPath.string());
+        throw std::runtime_error("Raiz de destino inválida: " + rootPath.string());
     }
 
     return canonicalRoot;
@@ -249,7 +249,7 @@ std::set<std::string> collectSharedArtifactsFromOtherManifests(
         if (status.type() != fs::file_type::regular || !isValidPackageName(stem)) {
             if (!force) {
                 throw std::runtime_error(
-                    "Manifesto externo suspeito ou invalido impede verificar conflitos: " +
+                    "Manifesto externo suspeito ou inválido impede verificar conflitos: " +
                     filePath.filename().string());
             }
             continue;
@@ -315,7 +315,7 @@ void pruneEmptyDirectories(int prefixFd, const std::set<fs::path>& candidateDirs
         // O kernel so remove se estiver realmente vazio (caso contrario retorna ENOTEMPTY).
         if (::unlinkat(parentFd.get(), dirName.c_str(), AT_REMOVEDIR) != 0) {
             if (errno != ENOTEMPTY && errno != EEXIST && errno != ENOENT) {
-                std::cerr << "Aviso: nao foi possivel podar diretorio vazio '"
+                std::cerr << "Aviso: não foi possivel podar diretório vazio '"
                           << norm.generic_string() << "': " << std::strerror(errno) << '\n';
             }
         }
@@ -330,7 +330,7 @@ bool removePackageAtRoot(
     bool force) {
     try {
         if (::geteuid() == 0) {
-            std::cerr << "Execute sem sudo: a remocao ocorre no diretorio do usuario.\n";
+            std::cerr << "Execute sem sudo: a remoção ocorre no diretório do usuário.\n";
             return false;
         }
 
@@ -347,7 +347,7 @@ bool removePackageAtRoot(
             O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (::flock(rootFd.get(), LOCK_EX | LOCK_NB) != 0) {
             throw std::runtime_error(
-                "Outra operacao de instalacao ou remocao esta em andamento neste destino.");
+                "Outra operação de instalação ou remoção esta em andamento neste destino.");
         }
 
         // 2. Abre PREFIX (~/.blatman) e manifests/ sem seguir symlinks.
@@ -358,10 +358,10 @@ bool removePackageAtRoot(
         const int rawPrefixFd = openDirectoryNoFollow(rootFd.get(), prefixRel, openErr);
         if (rawPrefixFd < 0) {
             if (openErr == ENOENT) {
-                throw std::runtime_error("Diretorio de instalacao do Blatman nao encontrado.");
+                throw std::runtime_error("Diretório de instalação do Blatman não encontrado.");
             }
             throw std::runtime_error(
-                "Prefixo de instalacao invalido ou contem link simbolico (" +
+                "Prefixo de instalacao inválido ou contém link simbólico (" +
                 std::string(std::strerror(openErr)) + ").");
         }
         Descriptor prefixFd(rawPrefixFd);
@@ -369,10 +369,10 @@ bool removePackageAtRoot(
         const int rawManifestsFd = openDirectoryNoFollow(prefixFd.get(), "manifests", openErr);
         if (rawManifestsFd < 0) {
             if (openErr == ENOENT) {
-                throw std::runtime_error("Pacote '" + packageName + "' nao esta instalado.");
+                throw std::runtime_error("Pacote '" + packageName + "' não está instalado.");
             }
             throw std::runtime_error(
-                "Diretorio de manifestos invalido ou contem link simbolico (" +
+                "Diretório de manifestos inválido ou contém link simbólico (" +
                 std::string(std::strerror(openErr)) + ").");
         }
         Descriptor manifestsFd(rawManifestsFd);
@@ -382,37 +382,37 @@ bool removePackageAtRoot(
         struct stat manifestStat {};
         if (::fstatat(manifestsFd.get(), manifestFileName.c_str(), &manifestStat, AT_SYMLINK_NOFOLLOW) != 0) {
             if (errno == ENOENT) {
-                throw std::runtime_error("Pacote '" + packageName + "' nao esta instalado.");
+                throw std::runtime_error("Pacote '" + packageName + "' não está instalado.");
             }
             throw std::runtime_error("Falha acessando manifesto do pacote '" + packageName + "'.");
         }
         if (!S_ISREG(manifestStat.st_mode)) {
             throw std::runtime_error(
-                "Manifesto de '" + packageName + "' nao e um arquivo regular (possivel symlink).");
+                "Manifesto de '" + packageName + "' não é um arquivo regular (possível symlink).");
         }
         if (!hasDirectoryWriteAccess(manifestsFd.get())) {
-            throw std::runtime_error("Sem permissao de escrita no diretorio de manifestos.");
+            throw std::runtime_error("Sem permissão de escrita no diretório de manifestos.");
         }
 
         const auto manifest = Blatman::Install::loadPackageManifest(canonicalRoot, packageName);
         if (!manifest) {
             throw std::runtime_error(
-                "Manifesto do pacote '" + packageName + "' esta corrompido ou fora do padrao.");
+                "Manifesto do pacote '" + packageName + "' está corrompido ou fora do padrão.");
         }
 
         // 4. Verifica integridade SHA-256 / linkTarget antes de mutar qualquer arquivo.
         std::vector<std::string> integrityErrors;
         if (!Blatman::Install::verifyManifestIntegrity(canonicalRoot, *manifest, &integrityErrors)) {
-            std::cerr << "Falha na verificacao de integridade de '" << packageName << "':\n";
+            std::cerr << "Falha na verificação de integridade de '" << packageName << "':\n";
             for (const auto& err : integrityErrors) {
                 std::cerr << "  - " << err << '\n';
             }
             if (!force) {
-                std::cerr << "Remocao abortada para evitar perda de arquivos modificados ou corrompidos. "
-                          << "Use --force para forcar a remocao.\n";
+                std::cerr << "Remoção abortada para evitar perda de arquivos modificados ou corrompidos. "
+                          << "Use --force para forcar a remoção.\n";
                 return false;
             }
-            std::cerr << "Aviso: prosseguindo com --force mantendo travas de seguranca de caminho.\n";
+            std::cerr << "Aviso: prosseguindo com --force mantendo travas de segurança de caminho.\n";
         }
 
         // 5. Identifica artefatos tambem declarados por outros pacotes instalados.
@@ -444,14 +444,14 @@ bool removePackageAtRoot(
                     continue;
                 }
                 throw std::runtime_error(
-                    "Diretorio pai invalido ou contem symlink para '" + art.relativePath +
+                    "Diretório pai inválido ou contém symlink para '" + art.relativePath +
                     "': " + std::strerror(openErr));
             }
             Descriptor parentFd(rawParentFd);
 
             if (!hasDirectoryWriteAccess(parentFd.get())) {
                 throw std::runtime_error(
-                    "Sem permissao de escrita no diretorio pai de: " + art.relativePath);
+                    "Sem permissão de escrita no diretório pai de: " + art.relativePath);
             }
 
             const std::string leafName = rel.filename().string();
@@ -462,13 +462,13 @@ bool removePackageAtRoot(
                     continue;
                 }
                 throw std::runtime_error(
-                    "Artefato ausente ou inacessivel: " + art.relativePath);
+                    "Artefato ausente ou inacessível: " + art.relativePath);
             }
 
             // Nunca permite unlink de diretorios ou arquivos especiais (FIFO, socket, device).
             if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
                 throw std::runtime_error(
-                    "Entrada nao suportada para remocao (nao e arquivo regular nem symlink): " +
+                    "Entrada não suportada para remoção (não e arquivo regular nem symlink): " +
                     art.relativePath);
             }
 
@@ -499,7 +499,7 @@ bool removePackageAtRoot(
             !S_ISREG(currentManifestStat.st_mode) ||
             currentManifestStat.st_dev != manifestStat.st_dev ||
             currentManifestStat.st_ino != manifestStat.st_ino) {
-            throw std::runtime_error("Manifesto mudou durante a preparacao da remocao.");
+            throw std::runtime_error("Manifesto mudou durante a preparação da remoção.");
         }
 
         if (::unlinkat(manifestsFd.get(), manifestFileName.c_str(), 0) != 0) {
@@ -516,7 +516,7 @@ bool removePackageAtRoot(
             const int rawParentFd =
                 openDirectoryNoFollow(prefixFd.get(), rel.parent_path(), openErr);
             if (rawParentFd < 0) {
-                std::cerr << "Aviso: diretorio pai inacessivel ao remover '"
+                std::cerr << "Aviso: diretório pai inacessível ao remover '"
                           << item.relativePath << "': " << std::strerror(openErr) << '\n';
                 continue;
             }
@@ -525,7 +525,7 @@ bool removePackageAtRoot(
             const std::string leafName = rel.filename().string();
             struct stat nowStat {};
             if (::fstatat(parentFd.get(), leafName.c_str(), &nowStat, AT_SYMLINK_NOFOLLOW) != 0) {
-                std::cerr << "Aviso: artefato desapareceu antes da remocao: "
+                std::cerr << "Aviso: artefato desapareceu antes da remoção: "
                           << item.relativePath << '\n';
                 continue;
             }
@@ -533,7 +533,7 @@ bool removePackageAtRoot(
             if ((!S_ISREG(nowStat.st_mode) && !S_ISLNK(nowStat.st_mode)) ||
                 nowStat.st_dev != item.device ||
                 nowStat.st_ino != item.inode) {
-                std::cerr << "Aviso: inode alterado durante remocao; preservando: "
+                std::cerr << "Aviso: inode alterado durante remoção; preservando: "
                           << item.relativePath << '\n';
                 continue;
             }
@@ -572,7 +572,7 @@ bool removePackageAtRoot(
 
         return true;
     } catch (const std::exception& error) {
-        std::cerr << "Remocao interrompida: " << error.what() << '\n';
+        std::cerr << "Remoção interrompida: " << error.what() << '\n';
         return false;
     }
 }

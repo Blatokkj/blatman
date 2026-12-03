@@ -25,11 +25,12 @@ O **Blatman** nasceu para oferecer **um fluxo consistente** sobre essas ferramen
 
 ```bash
 blatman build .
-blatman install [https://github.com/apache/commons-codec.git](https://github.com/apache/commons-codec.git)
+blatman install https://github.com/apache/commons-codec.git
+blatman remove commons-codec
 ```
 
 > [!IMPORTANT]
-> **Projeto em desenvolvimento.** `build` e `install` são os fluxos implementados. `remove` e `update` ainda **não funcionam**. O Blatman ainda não é um substituto completo de `pacman`, `apt`, `dnf` ou de outros gerenciadores de pacotes.
+> **Projeto em desenvolvimento.** `build`, `install` e `remove` são os fluxos implementados; `update` ainda **não está implementado**. O Blatman não substitui gerenciadores de pacotes do sistema como `pacman`, `apt` ou `dnf`.
 
 ## Funcionalidades
 
@@ -37,10 +38,12 @@ blatman install [https://github.com/apache/commons-codec.git](https://github.com
 - **Build local** por uma interface única (`blatman build <diretório>`).
 - **Instalação a partir de repositórios Git HTTPS** no formato `https://host/autor/repositório.git`, com suporte a submódulos.
 - **Reutilização de clones em cache** em `~/.blatman-cache/`, com trava contra execuções simultâneas no mesmo repositório.
-- **Instalação isolada no usuário (`~/.blatman`)**: pacotes, bibliotecas, headers e dados são publicados em `~/.blatman/{bin,lib,include,share}`, **sem exigir `sudo`** na compilação ou publicação.
+- **Instalação isolada no usuário (`~/.blatman`)**: pacotes, bibliotecas, headers e dados são publicados em `~/.blatman/{bin,lib,include,share}`, **sem exigir `sudo`** na compilação, publicação ou remoção.
 - **Ambiente encadeado de build**: ao compilar ou instalar, o Blatman injeta `~/.blatman` em `PATH`, `PKG_CONFIG_PATH` e `CMAKE_PREFIX_PATH` para que dependências recém-instaladas sejam encontradas pelos projetos seguintes.
 - **Configuração automática de `PATH`**: em `bash` e `zsh`, adiciona `~/.blatman/bin` ao `~/.bashrc` ou `~/.zshrc` ao instalar na raiz padrão.
 - **Staging e transação atômica**: os artefatos são preparados numa árvore temporária, validados contra escapes de prefixo, conflitos e links simbólicos inválidos, com rollback em caso de falha.
+- **Manifestos de instalação com SHA-256**: cada pacote publicado gera um manifesto em `~/.blatman/manifests/<pacote>.json` registrando sua origem Git, lista de artefatos e hashes de integridade.
+- **Remoção rastreada e segura (`blatman remove`)**: valida a integridade SHA-256 dos artefatos antes de excluir, bloqueia travessia por links simbólicos, preserva arquivos compartilhados entre pacotes e poda subdiretórios vazios.
 - **Resolução interativa de dependências ausentes** a partir de diagnósticos de erro, via gerenciador de pacotes da distribuição (`pacman`, `apt`, `dnf`, `zypper`, `xbps-install`, `brew`) ou outra URL Git HTTPS.
 - **Suporte a Java com seleção de JDK**, Maven e Gradle, incluindo perfil econômico de memória por padrão.
 
@@ -49,7 +52,7 @@ blatman install [https://github.com/apache/commons-codec.git](https://github.com
 ### Requisitos
 
 - **Linux** e ferramentas de desenvolvimento C/C++ compatíveis com **C++20**.
-- **CMake 3.20+**, **Git** e **nlohmann_json 3.6+** (necessário na compilação do Blatman).
+- **CMake 3.20+**, **Git**, **nlohmann_json 3.6+** e **OpenSSL** (`libcrypto`, necessários na compilação do Blatman).
 - Um compilador C++ e as ferramentas correspondentes ao projeto que será construído (por exemplo: `make`, `meson`/`ninja`, `cargo`, `rustc`, `go`, `npm`/`node`, `mvn`, `gradle`, `autoreconf` ou `python3`).
 - **JDK instalado** para projetos Java. O Blatman seleciona uma instalação compatível, mas não baixa nem instala JDKs automaticamente.
 
@@ -58,7 +61,7 @@ blatman install [https://github.com/apache/commons-codec.git](https://github.com
 ### Compilar e instalar o Blatman
 
 ```bash
-git clone [https://github.com/Blatokkj/blatman.git](https://github.com/Blatokkj/blatman.git)
+git clone https://github.com/Blatokkj/blatman.git
 cd blatman
 
 cmake -S . -B build \
@@ -83,7 +86,7 @@ type -a blatman
 ## Uso
 
 > [!NOTE]
-> Execute `blatman build` e `blatman install` como **usuário comum** (sem `sudo`). O Blatman recusa executar esses comandos como `root`, pois os pacotes são instalados em `~/.blatman`. Caso o fluxo interativo precise instalar uma dependência do sistema via gerenciador da distribuição, apenas essa etapa solicitará `sudo`.
+> Execute `blatman build`, `blatman install` e `blatman remove` como **usuário comum** (sem `sudo`). O Blatman recusa executar esses comandos como `root`, pois os pacotes são gerenciados em `~/.blatman`. Caso o fluxo interativo precise instalar uma dependência do sistema via gerenciador da distribuição, apenas essa etapa solicitará `sudo`.
 
 ### Compilar um projeto local
 
@@ -97,7 +100,7 @@ O Blatman detecta o sistema de build a partir dos arquivos presentes na pasta e 
 ### Clonar, compilar e instalar
 
 ```bash
-blatman install [https://github.com/apache/commons-codec.git](https://github.com/apache/commons-codec.git)
+blatman install https://github.com/apache/commons-codec.git
 ```
 
 Esse fluxo clona (ou reutiliza) o repositório em `~/.blatman-cache/`, detecta o sistema de build, executa a compilação, prepara os artefatos em staging e os publica em `~/.blatman`:
@@ -106,25 +109,40 @@ Esse fluxo clona (ou reutiliza) o repositório em `~/.blatman-cache/`, detecta o
 - Bibliotecas: `~/.blatman/lib`
 - Headers: `~/.blatman/include`
 - Dados, manuais e repositórios Maven: `~/.blatman/share`
+- Manifestos de pacotes instalados: `~/.blatman/manifests`
 
 **Teste em raiz alternativa (`BLATMAN_DESTDIR`):**
 
 ```bash
 BLATMAN_DESTDIR="$HOME/blatman-test-root" \
-  blatman install [https://github.com/apache/commons-codec.git](https://github.com/apache/commons-codec.git)
+  blatman install https://github.com/apache/commons-codec.git
 ```
 
 O caminho em `BLATMAN_DESTDIR` precisa ser absoluto. Nesse modo, o Blatman replica a árvore até `<HOME>/.blatman` dentro de `~/blatman-test-root`, sem tocar na sua instalação real nem alterar o `~/.bashrc`/`~/.zshrc`.
 
+### Remover um pacote instalado
+
+```bash
+blatman remove <pacote>
+blatman remove --force <pacote>
+```
+
+O `remove` consulta `~/.blatman/manifests/<pacote>.json`, verifica a integridade (tamanho, alvos de symlinks e SHA-256) de todos os artefatos antes de apagar qualquer arquivo e preserva itens também declarados por outros pacotes instalados.
+
+- Use `--force` (ou `-f`) para remover mesmo que algum artefato tenha sido alterado ou apagado manualmente; as travas contra travessia de prefixo e links simbólicos permanecem ativas.
+- Subdiretórios vazios criados pelo pacote são podados automaticamente, preservando os diretórios estruturais de `~/.blatman`.
+- O cache Git em `~/.blatman-cache/` não é apagado pela remoção.
+- Também respeita `BLATMAN_DESTDIR` para testes isolados.
+
 ### Comandos disponíveis
 
-| Comando                       | Estado         | Descrição                                                            |
-| ----------------------------- | -------------- | -------------------------------------------------------------------- |
-| `blatman build <diretório>`   | ✅ Implementado | Compila um projeto local.                                            |
-| `blatman install <URL HTTPS>` | ✅ Implementado | Clona/reutiliza, compila e instala em `~/.blatman`.                  |
-| `blatman help`                | ✅ Implementado | Exibe a ajuda resumida e as variáveis de ambiente.                   |
-| `blatman remove`              | ✅ Implementado | Consegue fazer a remoção completa de um binário e suas dependências. |
-| `blatman update`              | 🚧 Pendente    | Ainda não atualiza pacotes instalados.                               |
+| Comando | Estado | Descrição |
+| --- | --- | --- |
+| `blatman build <diretório>` | ✅ Implementado | Compila um projeto local. |
+| `blatman install <URL HTTPS>` | ✅ Implementado | Clona/reutiliza, compila e instala em `~/.blatman`. |
+| `blatman remove [--force] <pacote>` | ✅ Implementado | Remove os artefatos rastreados pelo manifesto do pacote em `~/.blatman`. |
+| `blatman help` | ✅ Implementado | Exibe a ajuda resumida e as variáveis de ambiente. |
+| `blatman update` | 🚧 Pendente | Ainda não atualiza pacotes instalados. |
 
 Atalhos reconhecidos: `-B`/`-b` para build, `-S`/`-i` para install, `-h`/`--help` para ajuda, `-R`/`-r` para remove e `-U`/`-u` para update. **Os atalhos de comandos pendentes também permanecem pendentes.**
 
@@ -132,7 +150,7 @@ Atalhos reconhecidos: `-B`/`-b` para build, `-S`/`-i` para install, `-h`/`--help
 
 | Variável | Descrição |
 | --- | --- |
-| `BLATMAN_DESTDIR` | Caminho absoluto de uma raiz alternativa para publicação isolada. |
+| `BLATMAN_DESTDIR` | Caminho absoluto de uma raiz alternativa para publicação ou remoção isolada. |
 | `BLATMAN_BUILD_SYSTEM` | Força um sistema presente no projeto (`cmake`, `make`, `meson`, `cargo`, `npm`, `maven`, `gradle`, `autotools`, `go`, `mozillamach`). |
 | `BLATMAN_JAVA_HOME` | Seleciona explicitamente o diretório de um JDK compatível. |
 | `BLATMAN_JAVA_HEAP_MB` | Define o `-Xmx` da JVM entre `256` e `32768` MiB (padrão: `512`). |
@@ -214,14 +232,14 @@ flowchart TD
     C --> D[Compilar com PATH e prefixo ~/.blatman]
     D -->|Falta requisito| E[Resolver dependência interativamente]
     E --> D
-    D -->|Sucesso| F[Preparar artefatos em staging temporário]
+    D -->|Sucesso| F[Preparar artefatos e manifesto SHA-256 em staging]
     F --> G[Validar prefixo ~/.blatman, links e conflitos]
     G --> H{Destino de instalação}
     H -->|Padrão| I[Publicar em ~/.blatman e configurar PATH]
     H -->|BLATMAN_DESTDIR| J[Publicar na raiz alternativa]
 ```
 
-A etapa de publicação verifica tipos de arquivos, bloqueia permissões especiais (`setuid`/`setgid`), rejeita destinos fora de `~/.blatman`, recusa conflitos já existentes e valida links simbólicos. Se uma cópia falhar no meio da operação, o Blatman executa o rollback dos arquivos e diretórios criados.
+A etapa de publicação verifica tipos de arquivos, bloqueia permissões especiais (`setuid`/`setgid`), rejeita destinos fora de `~/.blatman`, recusa conflitos já existentes, valida links simbólicos e grava o manifesto `<pacote>.json` com hashes SHA-256. Se uma cópia falhar no meio da operação, o Blatman executa o rollback dos arquivos e diretórios criados.
 
 Essas verificações **não tornam seguro executar código-fonte desconhecido**: scripts de build, plugins e dependências podem executar código arbitrário durante a compilação. Revise a procedência do projeto antes de instalar.
 
@@ -241,38 +259,39 @@ cmake --build build -j2
 ctest --test-dir build --output-on-failure
 ```
 
-A suíte registrada no CTest (`tests/regression.py` e `blatman-publication-test`) cobre fluxos de instalação/publicação e verificações offline. Há também scripts específicos para os sistemas de build em `tests/build-system/` (como `detector.py` e `integration.py`), que dependem das ferramentas externas correspondentes e são executados separadamente do CTest.
+A suíte registrada no CTest (`tests/regression.py` e `blatman-manifest-test`) cobre fluxos de instalação, publicação, geração/verificação de manifestos e verificações offline. Há também scripts específicos para os sistemas de build em `tests/build-system/` (como `detector.py` e `integration.py`), que dependem das ferramentas externas correspondentes e são executados separadamente do CTest.
 
 ### Organização do código
 
 ```text
 blatman/
-├── include/                                # Interfaces internas dos módulos
+├── include/                    # Interfaces internas dos módulos
 │   ├── operations/
-│   │   ├── builder/                        # build, detecção, Java, Meson, Mozilla e workflow
-│   │   └── installation/                   # install, transação, dependências e helpers
-│   │       ├── base/                       # Caminhos padrão (~/.blatman)
-│   │       └── details/                    # Contratos específicos (ex.: Mozilla Mach)
-│   └── pkg/                                # Detecção e abstração de gerenciadores do sistema
+│   │   ├── remove.hpp / update.hpp / help.hpp
+│   │   ├── builder/            # build, detecção, Java, Meson, Mozilla e workflow
+│   │   └── installation/       # install, manifestos, transação, dependências e helpers
+│   │       ├── base/           # Caminhos padrão (~/.blatman)
+│   │       └── details/        # Contratos específicos (ex.: Mozilla Mach)
+│   └── pkg/                    # Detecção e abstração de gerenciadores do sistema
 ├── src/
-│   ├── main.cpp                            # Entrada CLI e bloqueio de execução como root
-│   ├── logger.cpp                          # Registro de logs com timestamp
-│   ├── pathSetup.cpp                       # Resolução de HOME e escrita no .bashrc/.zshrc
-│   ├── shell.cpp                           # Execução e captura de comandos externos
+│   ├── main.cpp                # Entrada CLI e bloqueio de execução como root
+│   ├── logger.cpp              # Registro de logs com timestamp
+│   ├── pathSetup.cpp           # Resolução de HOME e escrita no .bashrc/.zshrc
+│   ├── shell.cpp               # Execução e captura de comandos externos
 │   ├── operations/
 │   │   ├── help.cpp / remove.cpp / update.cpp
-│   │   ├── builder/                        # Implementação dos builders e detector
-│   │   └── installation/                   # Staging, parser de requisitos e publicação
+│   │   ├── builder/            # Implementação dos builders e detector
+│   │   └── installation/       # Staging, manifestos SHA-256, requisitos e publicação
 │   │       ├── base/
-│   │       └── details/                    # Submódulos Meson e Mozilla Mach
-│   └── pkg/                                # Suporte a pacman, apt, dnf, zypper, xbps e brew
-├── tests/                                  # Suíte de regressão e testes por sistema
+│   │       └── details/        # Submódulos Meson e Mozilla Mach
+│   └── pkg/                    # Suporte a pacman, apt, dnf, zypper, xbps e brew
+├── tests/                      # Suíte de regressão, manifestos e testes por sistema
 └── CMakeLists.txt
 ```
 
 ## Limitações conhecidas
 
-1. **`remove` e `update` ainda não estão implementados.** Ainda não há uma base persistente de pacotes instalados para desinstalação ou atualização.
+1. **`update` ainda não está implementado.** Os manifestos JSON já registram os pacotes instalados (permitindo o funcionamento do `remove`), mas a atualização automática de pacotes ainda está pendente.
 2. **Clones em cache não são atualizados automaticamente.** Reutilizar um repositório em `~/.blatman-cache/` pode compilar uma revisão anterior caso ele já exista localmente.
 3. **Instalação não é sinônimo de build.** Projetos sem receita de instalação compatível podem compilar corretamente e mesmo assim não produzir artefatos instaláveis.
 4. **Publicação evita conflitos em vez de sobrescrever arquivos.** Uma reinstalação em `~/.blatman` é recusada se os caminhos de destino já estiverem ocupados.
@@ -287,7 +306,7 @@ blatman/
 - [x] Preparação, validação e rollback de artefatos em staging
 - [x] Suporte a Maven/Gradle com perfil econômico de memória
 - [x] Testes de regressão e integração
-- [ ] Registro e rastreamento dos pacotes instalados
+- [x] Registro e rastreamento dos pacotes instalados (manifestos JSON com SHA-256)
 - [x] Implementar `remove`
 - [ ] Implementar `update` (incluindo atualização seletiva)
 - [ ] Melhorar a atualização e a política de cache de repositórios
