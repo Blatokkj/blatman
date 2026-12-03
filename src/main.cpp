@@ -48,10 +48,10 @@ namespace
 
     bool validateArgumentCount(int argc)
     {
-        if (argc > 3)
+        if (argc > 4)
         {
             std::cerr
-                << "Erro: quantidade invalida de argumentos.\n"
+                << "Erro: quantidade inválida de argumentos.\n"
                 << "Consulte: blatman help\n";
 
             return false;
@@ -87,7 +87,7 @@ int main(int argc, char* argv[])
     }
     catch (...)
     {
-        std::cerr << "Erro: ocorreu uma excecao desconhecida.\n";
+        std::cerr << "Erro: ocorreu uma exceção desconhecida.\n";
         return EXIT_FAILURE;
     }
 }
