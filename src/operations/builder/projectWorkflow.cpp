@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <cstdlib>
+#include <cctype>
 #include <optional>
 #include <utility>
 
@@ -273,6 +274,97 @@ BuildResult checkedBuild(
  }
 }
 
+std::string localPackageName(const fs::path& source)
+{
+ std::string name = source.filename().string();
+ for (char& character : name)
+ {
+  const auto value = static_cast<unsigned char>(character);
+  if (!std::isalnum(value) && character != '-' &&
+      character != '_' && character != '.')
+   character = '-';
+ }
+
+ if (name.empty() || name == "." || name == "..")
+  throw std::runtime_error("Não foi possível derivar um nome de pacote do diretório.");
+
+ return name;
+}
+
+// Reaproveita a preparação e publicação já existentes para qualquer build concluído.
+// O workspace é fornecido pelo chamador para que o staging viva até o publish terminar.
+bool stageAndPublish(
+    const fs::path& source,
+    BuildSystem system,
+    const BuildResult& result,
+    const fs::path& workspace,
+    const Install& installer,
+    const std::string& packageName,
+    const std::string& identity)
+{
+ const auto stage = workspace / "stage";
+ fs::create_directory(stage);
+
+ bool prepared = false;
+ {
+  ScopedBuildEnvironment environment;
+
+  switch (system)
+  {
+   case BuildSystem::CMake:
+    prepared = prepareCMake(source / "build", stage);
+    break;
+   case BuildSystem::Meson:
+    prepared = prepareMeson(source / "build", stage);
+    break;
+   case BuildSystem::Make:
+   case BuildSystem::Autotools:
+    prepared = prepareMake(source, stage);
+    break;
+   case BuildSystem::Npm:
+    prepared = prepareNpm(source, stage);
+    break;
+   case BuildSystem::Cargo:
+   case BuildSystem::Go:
+    prepared = prepareExecutables(result.executables, stage);
+    break;
+   case BuildSystem::Maven:
+   case BuildSystem::Gradle:
+    prepared = prepareJava(source, system, stage);
+    break;
+   case BuildSystem::MozillaMach:
+    prepared = prepareMozillaMach(source, stage);
+    break;
+   case BuildSystem::Unknown:
+    return false;
+  }
+ }
+
+ if (!prepared)
+  return false;
+
+ const Blatman::Install::InstallOrigin origin{
+     identity,
+     Blatman::Install::resolveGitHeadCommit(source),
+     buildSystemName(system)};
+
+ if (!installer.publish(stage, packageName, origin))
+  return false;
+
+ if (installer.destinationRoot() == "/" &&
+     !Blatman::Install::setupPath())
+ {
+  std::cerr
+      << "Aviso: não foi possivel configurar o PATH automaticamente. "
+      << "Adicione ~/.blatman/bin ao PATH manualmente.\n";
+ }
+
+ std::cout << "Instalação concluida em "
+           << Blatman::Install::getInstallPaths().PREFIX.string() << "!\n";
+
+ return true;
+}
+
 } // namespace
 
 bool buildProject(const std::string &argument, const Build &builder)
@@ -282,14 +374,60 @@ bool buildProject(const std::string &argument, const Build &builder)
   std::cerr << "Informe um diretorio existente.\n";
   return false;
  }
+
  const auto source = fs::canonical(argument);
  const auto system = BuildDetector{}.detect(source);
  if (system == BuildSystem::Unknown)
   return false;
- auto result = checkedBuild(builder, source, system, {});
- if (result.success)
-  std::cout << "Build concluido com sucesso!\n";
- return result.success;
+
+ const auto result = checkedBuild(builder, source, system, {});
+ if (!result.success)
+  return false;
+
+ std::cout << "Build concluido com sucesso!\n";
+ std::cout << "Quer fazer a instalação? [s/N] " << std::flush;
+
+ std::string answer;
+ if (!std::getline(std::cin, answer) ||
+     (answer != "s" && answer != "S" &&
+      answer != "sim" && answer != "Sim" && answer != "SIM"))
+  return true;
+
+ try
+ {
+  const std::string packageName = localPackageName(source);
+  const std::string identity = "local:" + source.string();
+
+  Install installer;
+  if (const char* destination = std::getenv("BLATMAN_DESTDIR");
+      destination && *destination)
+  {
+   const fs::path root(destination);
+   if (!root.is_absolute())
+   {
+    std::cerr << "BLATMAN_DESTDIR precisa ser absoluto.\n";
+    return false;
+   }
+
+   fs::create_directories(root);
+   installer = Install(fs::canonical(root));
+  }
+
+  TemporaryDirectory workspace;
+  return stageAndPublish(
+      source,
+      system,
+      result,
+      workspace.path(),
+      installer,
+      packageName,
+      identity);
+ }
+ catch (const std::exception& error)
+ {
+  std::cerr << "Erro durante instalação: " << error.what() << '\n';
+  return false;
+ }
 }
 
 bool installProject(const std::string &argument, const Install &installer)
@@ -331,12 +469,50 @@ bool installProject(const std::string &argument, const Install &installer)
   const auto cloned = installer.clone(argument, cacheRoot);
   if (!cloned)
    return false;
-  const auto source = fs::canonical(*cloned);
-  const auto system = BuildDetector{}.detect(source, active.size() == 1);
+
+  // O clone persistente serve apenas como cache de fontes. O build acontece
+  // em um worktree temporário para não deixar binários/artefatos no cache.
+  const auto cachedSource = fs::canonical(*cloned);
+  const auto system = BuildDetector{}.detect(cachedSource, active.size() == 1);
   if (system == BuildSystem::Unknown)
    return false;
   std::cout << "Sistema detectado: " << buildSystemName(system) << '\n';
+
   TemporaryDirectory workspace;
+  const fs::path source = workspace.path() / "source";
+  const auto worktree = runShell(
+      "git -C " + quoteShell(cachedSource.string()) +
+      " worktree add --detach " + quoteShell(source.string()) + " HEAD",
+      false);
+  if (!worktree.success)
+  {
+   std::cerr << "Não foi possível preparar uma cópia temporária do repositório.\n";
+   return false;
+  }
+
+  struct WorktreeCleanup
+  {
+   fs::path repository;
+   fs::path path;
+   ~WorktreeCleanup()
+   {
+    runShell(
+        "git -C " + quoteShell(repository.string()) +
+        " worktree remove --force " + quoteShell(path.string()),
+        false);
+   }
+  } cleanup{cachedSource, source};
+
+  if (fs::is_regular_file(cachedSource / ".gitmodules") &&
+      !runShell(
+          "git -C " + quoteShell(source.string()) +
+          " submodule update --init --recursive",
+          false).success)
+  {
+   std::cerr << "Não foi possível preparar os submódulos do repositório.\n";
+   return false;
+  }
+
   Build builder;
   BuildResult result{false, {}, {}};
   std::set<std::vector<std::string>> attempted;
@@ -364,71 +540,17 @@ bool installProject(const std::string &argument, const Install &installer)
   }
   std::cout << "Compilação concluída!\n";
 
-  const auto stage = workspace.path() / "stage";
-
-  fs::create_directory(stage);
-
-  bool prepared = false;
-  {
-   ScopedBuildEnvironment environment;
-
-   switch (system)
-   {
-    case BuildSystem::CMake:
-     prepared = prepareCMake(source / "build", stage);
-     break;
-    case BuildSystem::Meson:
-     prepared = prepareMeson(source / "build", stage);
-     break;
-    case BuildSystem::Make:
-    case BuildSystem::Autotools:
-     prepared = prepareMake(source, stage);
-     break;
-    case BuildSystem::Npm:
-     prepared = prepareNpm(source, stage);
-     break;
-    case BuildSystem::Cargo:
-    case BuildSystem::Go:
-     prepared = prepareExecutables(result.executables, stage);
-     break;
-    case BuildSystem::Maven:
-    case BuildSystem::Gradle:
-     prepared = prepareJava(source, system, stage);
-     break;
-    case BuildSystem::MozillaMach:
-     prepared = prepareMozillaMach(source, stage);
-     break;
-    case BuildSystem::Unknown:
-     return false;
-   }
-  }
-
-  if (!prepared)
-   return false;
-
   const std::string packageName =
       Blatman::Install::derivePackageNameFromUrl(argument);
-  const Blatman::Install::InstallOrigin origin{
-      identity,
-      Blatman::Install::resolveGitHeadCommit(source),
-      buildSystemName(system)};
 
-  if (!installer.publish(stage, packageName, origin))
-   return false;
-
-  if (installer.destinationRoot() == "/" &&
-      !Blatman::Install::setupPath())
-  {
-   std::cerr
-       << "Aviso: não foi possivel configurar o PATH automaticamente. "
-       << "Adicione ~/.blatman/bin ao PATH manualmente.\n";
-  }
-
-  // configura o PATH somente na raiz real do sistema.
-  std::cout << "Instalação concluida em "
-            << Blatman::Install::getInstallPaths().PREFIX.string() << "!\n";
-
-  return true;
+  return stageAndPublish(
+      source,
+      system,
+      result,
+      workspace.path(),
+      installer,
+      packageName,
+      identity);
  }
  catch (const std::exception &e)
  {
