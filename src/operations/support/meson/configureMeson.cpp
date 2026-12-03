@@ -68,7 +68,8 @@ bool configureAndCompile(
     const fs::path& bin,
     const fs::path& lib,
     const fs::path& include,
-    const fs::path& share
+    const fs::path& share,
+    bool disableOptionalSystemdUnit
 )
 {
     const std::vector<std::pair<std::string, std::string>> options{
@@ -99,6 +100,9 @@ bool configureAndCompile(
             << " "
             << quoteShell(option + "=" + value);
     }
+
+    if (disableOptionalSystemdUnit)
+        configureCommand << " " << quoteShell("-Dsystemd=disabled");
 
     std::cout << "Meson: configurando destinos do Blatman...\n";
 

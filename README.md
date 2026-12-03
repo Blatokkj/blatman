@@ -118,13 +118,13 @@ O caminho em `BLATMAN_DESTDIR` precisa ser absoluto. Nesse modo, o Blatman repli
 
 ### Comandos disponíveis
 
-| Comando | Estado | Descrição |
-| --- | --- | --- |
-| `blatman build <diretório>` | ✅ Implementado | Compila um projeto local. |
-| `blatman install <URL HTTPS>` | ✅ Implementado | Clona/reutiliza, compila e instala em `~/.blatman`. |
-| `blatman help` | ✅ Implementado | Exibe a ajuda resumida e as variáveis de ambiente. |
-| `blatman remove` | 🚧 Pendente | Ainda não remove pacotes instalados. |
-| `blatman update` | 🚧 Pendente | Ainda não atualiza pacotes instalados. |
+| Comando                       | Estado         | Descrição                                                            |
+| ----------------------------- | -------------- | -------------------------------------------------------------------- |
+| `blatman build <diretório>`   | ✅ Implementado | Compila um projeto local.                                            |
+| `blatman install <URL HTTPS>` | ✅ Implementado | Clona/reutiliza, compila e instala em `~/.blatman`.                  |
+| `blatman help`                | ✅ Implementado | Exibe a ajuda resumida e as variáveis de ambiente.                   |
+| `blatman remove`              | ✅ Implementado | Consegue fazer a remoção completa de um binário e suas dependências. |
+| `blatman update`              | 🚧 Pendente    | Ainda não atualiza pacotes instalados.                               |
 
 Atalhos reconhecidos: `-B`/`-b` para build, `-S`/`-i` para install, `-h`/`--help` para ajuda, `-R`/`-r` para remove e `-U`/`-u` para update. **Os atalhos de comandos pendentes também permanecem pendentes.**
 
@@ -288,7 +288,7 @@ blatman/
 - [x] Suporte a Maven/Gradle com perfil econômico de memória
 - [x] Testes de regressão e integração
 - [ ] Registro e rastreamento dos pacotes instalados
-- [ ] Implementar `remove`
+- [x] Implementar `remove`
 - [ ] Implementar `update` (incluindo atualização seletiva)
 - [ ] Melhorar a atualização e a política de cache de repositórios
 - [ ] Reduzir builds Java redundantes e aprimorar o cache Maven

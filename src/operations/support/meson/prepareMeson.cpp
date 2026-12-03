@@ -3,6 +3,7 @@
 #include "operations/installation/details/installationHelpers.hpp"
 
 #include <filesystem>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -12,6 +13,10 @@ namespace fs = std::filesystem;
 namespace meson_detail
 {
     std::vector<std::string> inspectMeson(
+        const fs::path& build
+    );
+
+    bool hasOptionalSystemdUnitOption(
         const fs::path& build
     );
 
@@ -31,7 +36,8 @@ namespace meson_detail
         const fs::path& bin,
         const fs::path& lib,
         const fs::path& include,
-        const fs::path& share
+        const fs::path& share,
+        bool disableOptionalSystemdUnit
     );
 
     bool installMeson(
@@ -67,14 +73,53 @@ bool prepareMeson(
                 "o prefixo de instalação Meson precisa ser absoluto."
             );
 
-        // 4. Configurar e compilar.
+        // 4. Examinar o plano original antes da reconfiguração. Alguns
+        // projetos opcionais, como Waybar, consultam systemd.pc e recebem
+        // /usr/lib/systemd/user como destino absoluto para a unidade de
+        // serviço, ignorando o prefixo privado do Blatman.
+        const auto originalDestinations =
+            meson_detail::inspectMeson(build);
+
+        bool hasDestinationOutsidePrefix = false;
+        const auto normalizedPrefix = prefix.lexically_normal();
+        for (const auto& raw : originalDestinations)
+        {
+            const fs::path destination(raw);
+            if (!destination.is_absolute())
+                continue; // validateDestinations produzirá o diagnóstico correto.
+
+            const auto normalizedDestination = destination.lexically_normal();
+            if (normalizedDestination == normalizedPrefix ||
+                !installation_detail::within(normalizedDestination, normalizedPrefix))
+            {
+                hasDestinationOutsidePrefix = true;
+                break;
+            }
+        }
+
+        // A opção só é desativada quando o projeto declara explicitamente
+        // uma opção Meson removível para instalar uma unidade systemd.
+        // Não relaxamos a validação nem permitimos escrita em /usr/lib.
+        const bool disableOptionalSystemdUnit =
+            hasDestinationOutsidePrefix &&
+            meson_detail::hasOptionalSystemdUnitOption(build);
+
+        if (disableOptionalSystemdUnit)
+        {
+            std::cout
+                << "Meson: desativando a unidade systemd opcional, "
+                << "pois o destino padrão fica fora de ~/.blatman.\n";
+        }
+
+        // 5. Reconfigurar e compilar para o prefixo privado do Blatman.
         if (!meson_detail::configureAndCompile(
                 build,
                 prefix,
                 paths.BIN,
                 paths.LIB,
                 paths.INCLUDE,
-                paths.SHARE
+                paths.SHARE,
+                disableOptionalSystemdUnit
             ))
         {
             return fail(
@@ -82,11 +127,10 @@ bool prepareMeson(
             );
         }
 
-        // 5. Inspecionar o plano de instalação.
+        // 6. Inspecionar novamente e validar o plano efetivo.
         const auto destinations =
             meson_detail::inspectMeson(build);
 
-        // 6. Validar os destinos.
         meson_detail::validateDestinations(
             destinations,
             prefix

@@ -3,6 +3,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -135,6 +137,56 @@ std::vector<std::string> inspectMeson(
     }
 
     return destinations;
+}
+
+// Detecta apenas a opção opcional do Meson que instala a unidade de serviço
+// do systemd. Waybar usa o caminho informado por systemd.pc (normalmente
+// /usr/lib/systemd/user), que não pertence ao prefixo privado do Blatman.
+bool hasOptionalSystemdUnitOption(const fs::path& build)
+{
+    const auto inspection = runShell(
+        "meson introspect --buildoptions " +
+        quoteShell(build.string()),
+        false
+    );
+
+    if (!inspection.success)
+        return false;
+
+    const Json options = Json::parse(inspection.output, nullptr, false);
+    if (options.is_discarded() || !options.is_array())
+        return false;
+
+    for (const auto& option : options)
+    {
+        if (!option.is_object() ||
+            option.value("name", std::string{}) != "systemd")
+            continue;
+
+        const auto description = option.value("description", std::string{});
+        std::string normalizedDescription = description;
+        std::transform(
+            normalizedDescription.begin(),
+            normalizedDescription.end(),
+            normalizedDescription.begin(),
+            [](unsigned char character) {
+                return static_cast<char>(std::tolower(character));
+            }
+        );
+
+        const auto choices = option.value("choices", Json::array());
+        const bool canDisable = choices.is_array() &&
+            std::find(choices.begin(), choices.end(), Json("disabled")) != choices.end();
+        const bool isServiceInstallOption =
+            normalizedDescription.find("systemd") != std::string::npos &&
+            (normalizedDescription.find("unit") != std::string::npos ||
+             normalizedDescription.find("service") != std::string::npos);
+
+        if (canDisable && isServiceInstallOption)
+            return true;
+    }
+
+    return false;
 }
 
 }
