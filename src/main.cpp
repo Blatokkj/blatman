@@ -16,6 +16,7 @@ namespace
             case Command::Install:
             case Command::Build:
             case Command::Remove:
+            case Command::Update:
                 return true;
 
             default:

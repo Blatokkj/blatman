@@ -1,11 +1,10 @@
 #include "operations/remove.hpp"
 #include "operations/installation/base/baseInstall.hpp"
 #include "operations/installation/installManifest.hpp"
+#include "operations/installation/details/operationHelpers.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cerrno>
-#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -58,15 +57,6 @@ struct ParsedRemoveArgs {
     std::string packageName;
     bool force = false;
 };
-
-bool isValidPackageName(const std::string& name) {
-    if (name.empty() || name == "." || name == "..") {
-        return false;
-    }
-    return std::all_of(name.begin(), name.end(), [](unsigned char ch) {
-        return std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.';
-    });
-}
 
 bool isSafeArtifactPath(const std::string& value) {
     if (value.empty() || value.find('\0') != std::string::npos) {
@@ -183,30 +173,11 @@ ParsedRemoveArgs parseRemoveArguments(const std::string& raw) {
             "Informe o nome do pacote instalado (ex.: repo), não a URL: " + parsed.packageName);
     }
 
-    if (!isValidPackageName(parsed.packageName)) {
+    if (!Blatman::Operations::isValidPackageName(parsed.packageName)) {
         throw std::runtime_error("Nome de pacote inválido: " + parsed.packageName);
     }
 
     return parsed;
-}
-
-fs::path resolveTargetRoot(const fs::path& rootPath) {
-    if (rootPath.empty() || !rootPath.is_absolute()) {
-        throw std::runtime_error("A raíz de destino precisa ser um caminho absoluto.");
-    }
-
-    std::error_code ec;
-    const auto status = fs::symlink_status(rootPath, ec);
-    if (ec || status.type() == fs::file_type::not_found) {
-        throw std::runtime_error("Raíz de destino inexistente: " + rootPath.string());
-    }
-
-    const fs::path canonicalRoot = fs::canonical(rootPath, ec);
-    if (ec || !fs::is_directory(canonicalRoot, ec)) {
-        throw std::runtime_error("Raiz de destino inválida: " + rootPath.string());
-    }
-
-    return canonicalRoot;
 }
 
 std::set<std::string> collectSharedArtifactsFromOtherManifests(
@@ -246,7 +217,8 @@ std::set<std::string> collectSharedArtifactsFromOtherManifests(
             continue;
         }
 
-        if (status.type() != fs::file_type::regular || !isValidPackageName(stem)) {
+        if (status.type() != fs::file_type::regular ||
+            !Blatman::Operations::isValidPackageName(stem)) {
             if (!force) {
                 throw std::runtime_error(
                     "Manifesto externo suspeito ou inválido impede verificar conflitos: " +
@@ -334,12 +306,12 @@ bool removePackageAtRoot(
             return false;
         }
 
-        if (!isValidPackageName(packageName)) {
+        if (!Blatman::Operations::isValidPackageName(packageName)) {
             std::cerr << "Nome de pacote invalido: " << packageName << '\n';
             return false;
         }
 
-        const fs::path canonicalRoot = resolveTargetRoot(rootPath);
+        const fs::path canonicalRoot = Blatman::Operations::resolveTargetRoot(rootPath);
 
         // 1. Adquire trava exclusiva no MESMO rootPath usado por publishTree().
         Descriptor rootFd(::open(
@@ -405,7 +377,7 @@ bool removePackageAtRoot(
         if (!Blatman::Install::verifyManifestIntegrity(canonicalRoot, *manifest, &integrityErrors)) {
             std::cerr << "Falha na verificação de integridade de '" << packageName << "':\n";
             for (const auto& err : integrityErrors) {
-                std::cerr << "  - " << err << '\n';
+                std::cerr << " - " << err << '\n';
             }
             if (!force) {
                 std::cerr << "Remoção abortada para evitar perda de arquivos modificados ou corrompidos. "
@@ -580,12 +552,7 @@ bool removePackageAtRoot(
 bool removeCommand(const std::string& argument) {
     try {
         const ParsedRemoveArgs parsed = parseRemoveArguments(argument);
-
-        fs::path targetRoot = "/";
-        if (const char* destination = std::getenv("BLATMAN_DESTDIR"); destination && *destination) {
-            targetRoot = fs::path(destination);
-        }
-
+        const fs::path targetRoot = Blatman::Operations::resolveDestinationRootFromEnv();
         return removePackageAtRoot(parsed.packageName, targetRoot, parsed.force);
     } catch (const std::exception& error) {
         std::cerr << "Erro: " << error.what() << '\n';
