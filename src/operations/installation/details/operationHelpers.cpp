@@ -1,4 +1,3 @@
-
 #include "operations/installation/details/operationHelpers.hpp"
 #include "operations/installation/base/baseInstall.hpp"
 
@@ -408,4 +407,5 @@ fs::path resolveTargetPrefix(const fs::path& canonicalRoot)
 }
 
 } // namespace Blatman::Operations
+
 

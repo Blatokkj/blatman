@@ -34,12 +34,12 @@ bool isValidPackageName(std::string_view name) noexcept;
 std::string normalizeRepoIdentity(std::string_view raw);
 
 std::filesystem::path resolveTargetRoot(
-  const std::filesystem::path& rootPath);
+    const std::filesystem::path& rootPath);
 
-std::filesystem::path resolveDestinationRootFromEnv();
+std::filesystem::path resolveDestinationRootFromEnv(
+    bool createIfMissing = true);
 
 std::filesystem::path resolveTargetPrefix(
-  const std::filesystem::path& canonicalRoot);
+    const std::filesystem::path& canonicalRoot);
 
-} // namespace Blatman::Operations
-
+}
