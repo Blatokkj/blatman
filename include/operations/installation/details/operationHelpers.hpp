@@ -8,6 +8,32 @@
 namespace Blatman::Operations
 {
 
+class DestinationLock
+{
+    int fd_ = -1;
+    std::filesystem::path canonicalRoot_;
+
+public:
+    explicit DestinationLock(const std::filesystem::path& canonicalRoot);
+    ~DestinationLock();
+
+    DestinationLock(const DestinationLock&) = delete;
+    DestinationLock& operator=(const DestinationLock&) = delete;
+
+    DestinationLock(DestinationLock&& other) noexcept;
+    DestinationLock& operator=(DestinationLock&&) = delete;
+
+    [[nodiscard]] const std::filesystem::path& canonicalRoot() const noexcept
+    {
+        return canonicalRoot_;
+    }
+
+    [[nodiscard]] int fd() const noexcept
+    {
+        return fd_;
+    }
+};
+
 class CacheLock
 {
     int fd_ = -1;
@@ -21,6 +47,10 @@ public:
 
     CacheLock(CacheLock&& other) noexcept;
     CacheLock& operator=(CacheLock&&) = delete;
+    [[nodiscard]] int fd() const noexcept
+    {
+      return fd_;
+    }
 };
 
 std::uint64_t stableHash(std::string_view value) noexcept;

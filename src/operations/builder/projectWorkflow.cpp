@@ -1,25 +1,30 @@
 #include "operations/builder/projectWorkflow.hpp"
+
 #include "operations/builder/build.hpp"
+#include "operations/builder/builderDetector.hpp"
+#include "operations/builder/javaSupport.hpp"
+#include "operations/installation/base/baseInstall.hpp"
+#include "operations/installation/dependencies.hpp"
 #include "operations/installation/install.hpp"
 #include "operations/installation/installManifest.hpp"
-#include "operations/builder/builderDetector.hpp"
-#include "operations/installation/dependencies.hpp"
-#include "operations/installation/requirementsParser.hpp"
+#include "operations/installation/installTransaction.hpp"
 #include "operations/installation/nativeInstall.hpp"
-#include "operations/builder/javaSupport.hpp"
+#include "operations/installation/requirementsParser.hpp"
 #include "operations/installation/temporaryDirectory.hpp"
-#include "operations/installation/base/baseInstall.hpp"
-#include "operations/installation/details/operationHelpers.hpp"
 #include "pathSetup.hpp"
 #include "shell.hpp"
+
+#include <cctype>
+#include <cstddef>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <iostream>
-#include <set>
-#include <vector>
-#include <cstdlib>
-#include <cctype>
 #include <optional>
-#include <utility>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -169,30 +174,30 @@ std::vector<std::string> toolsFor(BuildSystem system, const fs::path &source)
 {
     switch (system)
     {
-    case BuildSystem::CMake:
-        return {"cmake"};
-    case BuildSystem::Make:
-        return {"make"};
-    case BuildSystem::Meson:
-        return {"meson", "ninja"};
-    case BuildSystem::Cargo:
-        return {"cargo", "rustc"};
-    case BuildSystem::Npm:
-        return {"npm", "node"};
-    case BuildSystem::Maven:
-        return {fs::is_regular_file(source / "mvnw") ? "sh" : "mvn"};
-    case BuildSystem::Gradle:
-        return {fs::is_regular_file(source / "gradlew") ? "sh" : "gradle"};
-    case BuildSystem::Autotools:
-        return fs::is_regular_file(source / "configure")
-            ? std::vector<std::string>{"make"}
-            : std::vector<std::string>{"autoreconf", "make"};
-    case BuildSystem::Go:
-        return {"go"};
-    case BuildSystem::MozillaMach:
-        return {"python3"};
-    case BuildSystem::Unknown:
-        return {};
+        case BuildSystem::CMake:
+            return {"cmake"};
+        case BuildSystem::Make:
+            return {"make"};
+        case BuildSystem::Meson:
+            return {"meson", "ninja"};
+        case BuildSystem::Cargo:
+            return {"cargo", "rustc"};
+        case BuildSystem::Npm:
+            return {"npm", "node"};
+        case BuildSystem::Maven:
+            return {fs::is_regular_file(source / "mvnw") ? "sh" : "mvn"};
+        case BuildSystem::Gradle:
+            return {fs::is_regular_file(source / "gradlew") ? "sh" : "gradle"};
+        case BuildSystem::Autotools:
+            return fs::is_regular_file(source / "configure")
+                ? std::vector<std::string>{"make"}
+                : std::vector<std::string>{"autoreconf", "make"};
+        case BuildSystem::Go:
+            return {"go"};
+        case BuildSystem::MozillaMach:
+            return {"python3"};
+        case BuildSystem::Unknown:
+            return {};
     }
     return {};
 }
@@ -263,13 +268,13 @@ std::string localPackageName(const fs::path& source)
 }
 
 // Reaproveita a preparação e publicação já existentes para qualquer build concluído.
-// O workspace é fornecido pelo chamador para que o staging viva até o publish terminar.
-bool stageAndPublish(
+// O workspace e a trava de destino são fornecidos pelo chamador para manter exclusão mútua.
+bool stageAndPublishLocked(
     const fs::path& source,
     BuildSystem system,
     const BuildResult& result,
     const fs::path& workspace,
-    const Install& installer,
+    const Blatman::Operations::DestinationLock& destinationLock,
     const std::string& packageName,
     const std::string& identity)
 {
@@ -282,32 +287,32 @@ bool stageAndPublish(
 
         switch (system)
         {
-        case BuildSystem::CMake:
-            prepared = prepareCMake(source / "build", stage);
-            break;
-        case BuildSystem::Meson:
-            prepared = prepareMeson(source / "build", stage);
-            break;
-        case BuildSystem::Make:
-        case BuildSystem::Autotools:
-            prepared = prepareMake(source, stage);
-            break;
-        case BuildSystem::Npm:
-            prepared = prepareNpm(source, stage);
-            break;
-        case BuildSystem::Cargo:
-        case BuildSystem::Go:
-            prepared = prepareExecutables(result.executables, stage);
-            break;
-        case BuildSystem::Maven:
-        case BuildSystem::Gradle:
-            prepared = prepareJava(source, system, stage);
-            break;
-        case BuildSystem::MozillaMach:
-            prepared = prepareMozillaMach(source, stage);
-            break;
-        case BuildSystem::Unknown:
-            return false;
+            case BuildSystem::CMake:
+                prepared = prepareCMake(source / "build", stage);
+                break;
+            case BuildSystem::Meson:
+                prepared = prepareMeson(source / "build", stage);
+                break;
+            case BuildSystem::Make:
+            case BuildSystem::Autotools:
+                prepared = prepareMake(source, stage);
+                break;
+            case BuildSystem::Npm:
+                prepared = prepareNpm(source, stage);
+                break;
+            case BuildSystem::Cargo:
+            case BuildSystem::Go:
+                prepared = prepareExecutables(result.executables, stage);
+                break;
+            case BuildSystem::Maven:
+            case BuildSystem::Gradle:
+                prepared = prepareJava(source, system, stage);
+                break;
+            case BuildSystem::MozillaMach:
+                prepared = prepareMozillaMach(source, stage);
+                break;
+            case BuildSystem::Unknown:
+                return false;
         }
     }
 
@@ -319,10 +324,11 @@ bool stageAndPublish(
         Blatman::Install::resolveGitHeadCommit(source),
         buildSystemName(system)};
 
-    if (!installer.publish(stage, packageName, origin))
+    if (!publishPackageWithManifestLocked(stage, destinationLock, packageName, origin))
         return false;
 
-    if (installer.destinationRoot() == "/" &&
+    const fs::path& canonicalRoot = destinationLock.canonicalRoot();
+    if (canonicalRoot == "/" &&
         !Blatman::Install::setupPath())
     {
         std::cerr
@@ -331,7 +337,7 @@ bool stageAndPublish(
     }
 
     std::cout << "Instalação concluida em "
-              << Blatman::Operations::resolveTargetPrefix(installer.destinationRoot()).string()
+              << Blatman::Operations::resolveTargetPrefix(canonicalRoot).string()
               << "!\n";
 
     return true;
@@ -369,15 +375,16 @@ bool buildProject(const std::string &argument, const Build &builder)
     {
         const std::string packageName = localPackageName(source);
         const std::string identity = "local:" + source.string();
-        const Install installer(Blatman::Operations::resolveDestinationRootFromEnv());
+        const fs::path targetRoot = Blatman::Operations::resolveDestinationRootFromEnv(true);
+        const Blatman::Operations::DestinationLock destinationLock(targetRoot);
 
         TemporaryDirectory workspace;
-        return stageAndPublish(
+        return stageAndPublishLocked(
             source,
             system,
             result,
             workspace.path(),
-            installer,
+            destinationLock,
             packageName,
             identity);
     }
@@ -388,7 +395,11 @@ bool buildProject(const std::string &argument, const Build &builder)
     }
 }
 
-bool installProject(const std::string &argument, const Install &installer)
+bool installProjectLocked(
+    const std::string &argument,
+    const Install &installer,
+    const Blatman::Operations::DestinationLock &destinationLock,
+    const Blatman::Operations::CacheLock *existingCacheLock)
 {
     if (argument.empty())
     {
@@ -416,7 +427,14 @@ bool installProject(const std::string &argument, const Install &installer)
         const fs::path cacheRoot =
             Blatman::Install::getInstallPaths().homePath / ".blatman-cache";
         fs::create_directories(cacheRoot);
-        const auto cacheLock = Blatman::Operations::acquireCacheLock(cacheRoot, identity);
+
+        std::optional<Blatman::Operations::CacheLock> ownedCacheLock;
+        if (existingCacheLock == nullptr)
+        {
+            ownedCacheLock.emplace(
+                Blatman::Operations::acquireCacheLock(cacheRoot, identity));
+        }
+
         std::cout << "Clonando: " << argument << '\n';
         const auto cloned = installer.clone(argument, cacheRoot);
         if (!cloned)
@@ -434,7 +452,7 @@ bool installProject(const std::string &argument, const Install &installer)
         const fs::path source = workspace.path() / "source";
         const auto worktree = runShell(
             "git -C " + quoteShell(cachedSource.string()) +
-            " worktree add --detach " + quoteShell(source.string()) + " HEAD",
+                " worktree add --detach " + quoteShell(source.string()) + " HEAD",
             false);
         if (!worktree.success)
         {
@@ -450,7 +468,7 @@ bool installProject(const std::string &argument, const Install &installer)
             {
                 runShell(
                     "git -C " + quoteShell(repository.string()) +
-                    " worktree remove --force " + quoteShell(path.string()),
+                        " worktree remove --force " + quoteShell(path.string()),
                     false);
             }
         } cleanup{cachedSource, source};
@@ -458,7 +476,7 @@ bool installProject(const std::string &argument, const Install &installer)
         if (fs::is_regular_file(cachedSource / ".gitmodules") &&
             !runShell(
                 "git -C " + quoteShell(source.string()) +
-                " submodule update --init --recursive",
+                    " submodule update --init --recursive",
                 false).success)
         {
             std::cerr << "Não foi possível preparar os submódulos do repositório.\n";
@@ -487,7 +505,7 @@ bool installProject(const std::string &argument, const Install &installer)
             }
             for (const auto &dependency : missing)
                 if (!resolveDependency(dependency, [&](const std::string &url)
-                    { return installProject(url, installer); }))
+                                       { return installProjectLocked(url, installer, destinationLock, nullptr); }))
                     return false;
         }
         std::cout << "Compilação concluída!\n";
@@ -495,14 +513,30 @@ bool installProject(const std::string &argument, const Install &installer)
         const std::string packageName =
             Blatman::Install::derivePackageNameFromUrl(argument);
 
-        return stageAndPublish(
+        return stageAndPublishLocked(
             source,
             system,
             result,
             workspace.path(),
-            installer,
+            destinationLock,
             packageName,
             identity);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Erro durante instalação: " << e.what() << '\n';
+        return false;
+    }
+}
+
+bool installProject(const std::string &argument, const Install &installer)
+{
+    try
+    {
+        const fs::path canonicalRoot =
+            Blatman::Operations::resolveTargetRoot(installer.destinationRoot());
+        const Blatman::Operations::DestinationLock destinationLock(canonicalRoot);
+        return installProjectLocked(argument, installer, destinationLock, nullptr);
     }
     catch (const std::exception &e)
     {

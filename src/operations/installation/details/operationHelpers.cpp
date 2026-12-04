@@ -1,15 +1,17 @@
 #include "operations/installation/details/operationHelpers.hpp"
+
 #include "operations/installation/base/baseInstall.hpp"
 
-#include <cerrno>
 #include <cstdlib>
-#include <fcntl.h>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <utility>
 
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -144,6 +146,76 @@ CacheLock::~CacheLock()
 
 CacheLock::CacheLock(CacheLock&& other) noexcept
     : fd_(other.fd_)
+{
+    other.fd_ = -1;
+}
+
+// DestinationLock
+
+DestinationLock::DestinationLock(const fs::path& canonicalRoot)
+    : canonicalRoot_(canonicalRoot)
+{
+    if (canonicalRoot_.empty() || !canonicalRoot_.is_absolute())
+    {
+        throw std::runtime_error(
+            "A raiz de destino para trava precisa ser um caminho absoluto.");
+    }
+
+    constexpr int flags =
+        O_RDONLY |
+        O_DIRECTORY |
+        O_NOFOLLOW |
+        O_CLOEXEC;
+
+    do
+    {
+        fd_ = ::open(canonicalRoot_.c_str(), flags);
+    }
+    while (fd_ < 0 && errno == EINTR);
+
+    if (fd_ < 0)
+    {
+        throw std::system_error(
+            errno,
+            std::generic_category(),
+            "Não foi possível abrir a raiz de destino: " +
+                canonicalRoot_.string());
+    }
+
+    int lockResult;
+
+    do
+    {
+        lockResult = ::flock(fd_, LOCK_EX | LOCK_NB);
+    }
+    while (lockResult != 0 && errno == EINTR);
+
+    if (lockResult != 0)
+    {
+        const int error = errno;
+        closeFd(fd_);
+
+        if (error == EWOULDBLOCK || error == EAGAIN)
+        {
+            throw std::runtime_error(
+                "Outra operação de instalação, atualização ou remoção está em andamento neste destino.");
+        }
+
+        throw std::system_error(
+            error,
+            std::generic_category(),
+            "Não foi possível adquirir a trava do destino.");
+    }
+}
+
+DestinationLock::~DestinationLock()
+{
+    closeFd(fd_);
+}
+
+DestinationLock::DestinationLock(DestinationLock&& other) noexcept
+    : fd_(other.fd_),
+      canonicalRoot_(std::move(other.canonicalRoot_))
 {
     other.fd_ = -1;
 }
@@ -338,7 +410,7 @@ fs::path resolveTargetRoot(const fs::path& rootPath)
 
 // DESTDIR resolution
 
-fs::path resolveDestinationRootFromEnv()
+fs::path resolveDestinationRootFromEnv(bool createIfMissing)
 {
     const char* destination = std::getenv("BLATMAN_DESTDIR");
 
@@ -353,16 +425,19 @@ fs::path resolveDestinationRootFromEnv()
             "BLATMAN_DESTDIR precisa ser um caminho absoluto.");
     }
 
-    std::error_code ec;
-
-    fs::create_directories(root, ec);
-
-    if (ec)
+    if (createIfMissing)
     {
-        throwFsError(
-            "Não foi possível criar BLATMAN_DESTDIR",
-            root,
-            ec);
+        std::error_code ec;
+
+        fs::create_directories(root, ec);
+
+        if (ec)
+        {
+            throwFsError(
+                "Não foi possível criar BLATMAN_DESTDIR",
+                root,
+                ec);
+        }
     }
 
     return resolveTargetRoot(root);
@@ -407,5 +482,3 @@ fs::path resolveTargetPrefix(const fs::path& canonicalRoot)
 }
 
 } // namespace Blatman::Operations
-
-

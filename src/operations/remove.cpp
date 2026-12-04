@@ -1,23 +1,25 @@
 #include "operations/remove.hpp"
+
 #include "operations/installation/base/baseInstall.hpp"
 #include "operations/installation/installManifest.hpp"
-#include "operations/installation/details/operationHelpers.hpp"
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -48,7 +50,7 @@ public:
 };
 
 struct PlannedArtifact {
-    std::string relativePath;
+    Blatman::Install::ArtifactRecord record;
     dev_t device = 0;
     ino_t inode = 0;
 };
@@ -198,16 +200,21 @@ std::set<std::string> collectSharedArtifactsFromOtherManifests(
             throw std::runtime_error("Falha ao listar manifestos instalados.");
         }
 
+        const fs::path filePath = entry.path();
+        const std::string filename = filePath.filename().string();
+        if (filename.starts_with('.')) {
+            continue;
+        }
+
         std::error_code entryEc;
         const auto status = entry.symlink_status(entryEc);
         if (entryEc) {
             if (!force) {
-                throw std::runtime_error("Falha inspecionando manifesto: " + entry.path().string());
+                throw std::runtime_error("Falha inspecionando manifesto: " + filePath.string());
             }
             continue;
         }
 
-        const fs::path filePath = entry.path();
         if (filePath.extension() != ".json") {
             continue;
         }
@@ -222,7 +229,7 @@ std::set<std::string> collectSharedArtifactsFromOtherManifests(
             if (!force) {
                 throw std::runtime_error(
                     "Manifesto externo suspeito ou inválido impede verificar conflitos: " +
-                    filePath.filename().string());
+                    filename);
             }
             continue;
         }
@@ -232,7 +239,7 @@ std::set<std::string> collectSharedArtifactsFromOtherManifests(
             if (!force) {
                 throw std::runtime_error(
                     "Manifesto externo corrompido impede verificar artefatos compartilhados: " +
-                    filePath.filename().string());
+                    filename);
             }
             continue;
         }
@@ -296,9 +303,9 @@ void pruneEmptyDirectories(int prefixFd, const std::set<fs::path>& candidateDirs
 
 } // namespace
 
-bool removePackageAtRoot(
+bool removePackageLocked(
     const std::string& packageName,
-    const fs::path& rootPath,
+    const Blatman::Operations::DestinationLock& destinationLock,
     bool force) {
     try {
         if (::geteuid() == 0) {
@@ -311,23 +318,19 @@ bool removePackageAtRoot(
             return false;
         }
 
-        const fs::path canonicalRoot = Blatman::Operations::resolveTargetRoot(rootPath);
-
-        // 1. Adquire trava exclusiva no MESMO rootPath usado por publishTree().
-        Descriptor rootFd(::open(
-            canonicalRoot.c_str(),
-            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        if (::flock(rootFd.get(), LOCK_EX | LOCK_NB) != 0) {
-            throw std::runtime_error(
-                "Outra operação de instalação ou remoção esta em andamento neste destino.");
+        if (destinationLock.fd() < 0) {
+            throw std::runtime_error("Trava de destino inválida.");
         }
 
-        // 2. Abre PREFIX (~/.blatman) e manifests/ sem seguir symlinks.
+        const fs::path& canonicalRoot = destinationLock.canonicalRoot();
+        Blatman::Install::recoverInterruptedJournals(canonicalRoot);
+
+        // 1. Abre PREFIX (~/.blatman) e manifests/ sem seguir symlinks.
         const fs::path prefixRel =
             Blatman::Install::getInstallPaths().PREFIX.relative_path();
 
         int openErr = 0;
-        const int rawPrefixFd = openDirectoryNoFollow(rootFd.get(), prefixRel, openErr);
+        const int rawPrefixFd = openDirectoryNoFollow(destinationLock.fd(), prefixRel, openErr);
         if (rawPrefixFd < 0) {
             if (openErr == ENOENT) {
                 throw std::runtime_error("Diretório de instalação do Blatman não encontrado.");
@@ -349,7 +352,7 @@ bool removePackageAtRoot(
         }
         Descriptor manifestsFd(rawManifestsFd);
 
-        // 3. Carrega e valida o schema do manifesto do pacote alvo.
+        // 2. Carrega e valida o schema do manifesto do pacote alvo.
         const std::string manifestFileName = packageName + ".json";
         struct stat manifestStat {};
         if (::fstatat(manifestsFd.get(), manifestFileName.c_str(), &manifestStat, AT_SYMLINK_NOFOLLOW) != 0) {
@@ -372,7 +375,7 @@ bool removePackageAtRoot(
                 "Manifesto do pacote '" + packageName + "' está corrompido ou fora do padrão.");
         }
 
-        // 4. Verifica integridade SHA-256 / linkTarget antes de mutar qualquer arquivo.
+        // 3. Verifica integridade SHA-256 / linkTarget antes de mutar qualquer arquivo.
         std::vector<std::string> integrityErrors;
         if (!Blatman::Install::verifyManifestIntegrity(canonicalRoot, *manifest, &integrityErrors)) {
             std::cerr << "Falha na verificação de integridade de '" << packageName << "':\n";
@@ -387,11 +390,11 @@ bool removePackageAtRoot(
             std::cerr << "Aviso: prosseguindo com --force mantendo travas de segurança de caminho.\n";
         }
 
-        // 5. Identifica artefatos tambem declarados por outros pacotes instalados.
+        // 4. Identifica artefatos tambem declarados por outros pacotes instalados.
         const std::set<std::string> sharedByOthers =
             collectSharedArtifactsFromOtherManifests(canonicalRoot, packageName, force);
 
-        // 6. Pre-flight completo de todos os artefatos planejados antes de desvincular qualquer item.
+        // 5. Pre-flight completo de todos os artefatos planejados antes de desvincular qualquer item.
         std::vector<PlannedArtifact> plan;
         plan.reserve(manifest->artifacts.size());
         std::vector<std::string> preservedShared;
@@ -452,44 +455,35 @@ bool removePackageAtRoot(
                 }
             }
 
-            plan.push_back(PlannedArtifact{art.relativePath, st.st_dev, st.st_ino});
+            plan.push_back(PlannedArtifact{art, st.st_dev, st.st_ino});
         }
 
         // Ordena do mais profundo para o mais raso.
         std::sort(plan.begin(), plan.end(), [](const PlannedArtifact& a, const PlannedArtifact& b) {
-            const std::size_t da = pathDepth(a.relativePath);
-            const std::size_t db = pathDepth(b.relativePath);
+            const std::size_t da = pathDepth(a.record.relativePath);
+            const std::size_t db = pathDepth(b.record.relativePath);
             if (da != db) {
                 return da > db;
             }
-            return a.relativePath > b.relativePath;
+            return a.record.relativePath > b.record.relativePath;
         });
 
-        // 7. Fase destrutiva (crash-safe): remove o manifesto PRIMEIRO.
-        struct stat currentManifestStat {};
-        if (::fstatat(manifestsFd.get(), manifestFileName.c_str(), &currentManifestStat, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISREG(currentManifestStat.st_mode) ||
-            currentManifestStat.st_dev != manifestStat.st_dev ||
-            currentManifestStat.st_ino != manifestStat.st_ino) {
-            throw std::runtime_error("Manifesto mudou durante a preparação da remoção.");
-        }
-
-        if (::unlinkat(manifestsFd.get(), manifestFileName.c_str(), 0) != 0) {
-            throw std::runtime_error(
-                "Falha ao remover manifesto de '" + packageName + "': " + std::strerror(errno));
-        }
-
-        // 8. Remove cada artefato validado conferindo o inode exato antes do unlinkat.
+        // 6. Remove os artefatos ANTES de apagar o manifesto, rastreando eventuais falhas
+        // para nunca deixar arquivos órfãos sem manifesto quando a remoção for parcial.
         std::set<fs::path> candidateDirs;
+        std::vector<Blatman::Install::ArtifactRecord> failedArtifacts;
         std::size_t removedCount = 0;
 
         for (const auto& item : plan) {
-            const fs::path rel(item.relativePath);
+            const std::string& relStr = item.record.relativePath;
+            const fs::path rel(relStr);
             const int rawParentFd =
                 openDirectoryNoFollow(prefixFd.get(), rel.parent_path(), openErr);
             if (rawParentFd < 0) {
-                std::cerr << "Aviso: diretório pai inacessível ao remover '"
-                          << item.relativePath << "': " << std::strerror(openErr) << '\n';
+                std::cerr << "Erro ao remover '" << relStr
+                          << "': diretório pai inacessível ("
+                          << std::strerror(openErr) << ").\n";
+                failedArtifacts.push_back(item.record);
                 continue;
             }
             Descriptor parentFd(rawParentFd);
@@ -497,22 +491,33 @@ bool removePackageAtRoot(
             const std::string leafName = rel.filename().string();
             struct stat nowStat {};
             if (::fstatat(parentFd.get(), leafName.c_str(), &nowStat, AT_SYMLINK_NOFOLLOW) != 0) {
-                std::cerr << "Aviso: artefato desapareceu antes da remoção: "
-                          << item.relativePath << '\n';
+                if (errno == ENOENT) {
+                    ++missingIgnored;
+                    continue;
+                }
+                std::cerr << "Erro ao inspecionar '" << relStr
+                          << "' antes da remoção: " << std::strerror(errno) << '\n';
+                failedArtifacts.push_back(item.record);
                 continue;
             }
 
             if ((!S_ISREG(nowStat.st_mode) && !S_ISLNK(nowStat.st_mode)) ||
                 nowStat.st_dev != item.device ||
                 nowStat.st_ino != item.inode) {
-                std::cerr << "Aviso: inode alterado durante remoção; preservando: "
-                          << item.relativePath << '\n';
+                std::cerr << "Erro: inode alterado durante remoção; preservando '"
+                          << relStr << "'.\n";
+                failedArtifacts.push_back(item.record);
                 continue;
             }
 
             if (::unlinkat(parentFd.get(), leafName.c_str(), 0) != 0) {
-                std::cerr << "Aviso: falha ao remover '" << item.relativePath
+                if (errno == ENOENT) {
+                    ++missingIgnored;
+                    continue;
+                }
+                std::cerr << "Erro ao remover '" << relStr
                           << "': " << std::strerror(errno) << '\n';
+                failedArtifacts.push_back(item.record);
                 continue;
             }
 
@@ -525,12 +530,45 @@ bool removePackageAtRoot(
             }
         }
 
-        // 9. Poda subdiretorios vazios criados pelo pacote (sem tocar em bin/lib/include/share/manifests).
+        // 7. Poda subdiretorios vazios criados pelo pacote (sem tocar em bin/lib/include/share/manifests).
         pruneEmptyDirectories(prefixFd.get(), candidateDirs);
 
         for (const auto& shared : preservedShared) {
             std::cout << "Preservado (compartilhado com outro pacote): " << shared << '\n';
         }
+
+        // 8. Se algum artefato falhou, preserva um manifesto reduzido contendo apenas os remanescentes.
+        if (!failedArtifacts.empty()) {
+            Blatman::Install::InstallManifest remainingManifest = *manifest;
+            std::sort(failedArtifacts.begin(), failedArtifacts.end(),
+                      [](const auto& a, const auto& b) {
+                          return a.relativePath < b.relativePath;
+                      });
+            remainingManifest.artifacts = std::move(failedArtifacts);
+            Blatman::Install::writePackageManifestAtomic(canonicalRoot, remainingManifest);
+
+            std::cerr << "Remoção parcial de '" << packageName << "': "
+                      << removedCount << " artefato(s) removido(s), mas "
+                      << remainingManifest.artifacts.size()
+                      << " artefato(s) não puderam ser removidos e permanecem rastreados no manifesto.\n";
+            return false;
+        }
+
+        // 9. Todos os artefatos elegíveis foram removidos: agora apaga o manifesto com segurança.
+        struct stat currentManifestStat {};
+        if (::fstatat(manifestsFd.get(), manifestFileName.c_str(), &currentManifestStat, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISREG(currentManifestStat.st_mode) ||
+            currentManifestStat.st_dev != manifestStat.st_dev ||
+            currentManifestStat.st_ino != manifestStat.st_ino) {
+            throw std::runtime_error("Manifesto mudou durante a execução da remoção.");
+        }
+
+        if (::unlinkat(manifestsFd.get(), manifestFileName.c_str(), 0) != 0) {
+            throw std::runtime_error(
+                "Artefatos removidos, mas falhou ao remover manifesto de '" +
+                packageName + "': " + std::strerror(errno));
+        }
+        (void)::fsync(manifestsFd.get());
 
         std::cout << "Pacote '" << packageName << "' removido (" << removedCount
                   << " artefato(s) removido(s)";
@@ -549,10 +587,34 @@ bool removePackageAtRoot(
     }
 }
 
+bool removePackageAtRoot(
+    const std::string& packageName,
+    const fs::path& rootPath,
+    bool force) {
+    try {
+        if (::geteuid() == 0) {
+            std::cerr << "Execute sem sudo: a remoção ocorre no diretório do usuário.\n";
+            return false;
+        }
+
+        if (!Blatman::Operations::isValidPackageName(packageName)) {
+            std::cerr << "Nome de pacote invalido: " << packageName << '\n';
+            return false;
+        }
+
+        const fs::path canonicalRoot = Blatman::Operations::resolveTargetRoot(rootPath);
+        const Blatman::Operations::DestinationLock destinationLock(canonicalRoot);
+        return removePackageLocked(packageName, destinationLock, force);
+    } catch (const std::exception& error) {
+        std::cerr << "Remoção interrompida: " << error.what() << '\n';
+        return false;
+    }
+}
+
 bool removeCommand(const std::string& argument) {
     try {
         const ParsedRemoveArgs parsed = parseRemoveArguments(argument);
-        const fs::path targetRoot = Blatman::Operations::resolveDestinationRootFromEnv();
+        const fs::path targetRoot = Blatman::Operations::resolveDestinationRootFromEnv(false);
         return removePackageAtRoot(parsed.packageName, targetRoot, parsed.force);
     } catch (const std::exception& error) {
         std::cerr << "Erro: " << error.what() << '\n';
